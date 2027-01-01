@@ -861,11 +861,19 @@
   var copyImgBtn = document.getElementById('copyImgBtn');
   var saveImgBtn = document.getElementById('saveImgBtn');
 
-  // Wake Lock
+  // Wake Lock (supports native AndroidApp bridge + browser Wake Lock API)
+  var isAndroidApp = !!(window.AndroidApp);
   var wakeLock = null;
   var wakeWanted = false;
+  var nativeWakeOn = false;
 
   function toggleWake() {
+    if (isAndroidApp && window.AndroidApp.setKeepScreenOn) {
+      nativeWakeOn = !nativeWakeOn;
+      window.AndroidApp.setKeepScreenOn(nativeWakeOn);
+      renderStage();
+      return;
+    }
     if (!('wakeLock' in navigator)) return;
     if (wakeLock) {
       wakeWanted = false;
@@ -999,11 +1007,12 @@
       sendOneBtn.addEventListener('click', function () { openShareSheet([picked]); });
       ops.appendChild(sendOneBtn);
 
-      if ('wakeLock' in navigator) {
+      if (isAndroidApp || 'wakeLock' in navigator) {
+        var isAwake = isAndroidApp ? nativeWakeOn : !!wakeLock;
         var wakeBtn = document.createElement('button');
         wakeBtn.type = 'button';
-        wakeBtn.className = wakeLock ? 'wake-on' : '';
-        wakeBtn.textContent = wakeLock ? '常亮中' : '屏幕常亮';
+        wakeBtn.className = isAwake ? 'wake-on' : '';
+        wakeBtn.textContent = isAwake ? '常亮中' : '屏幕常亮';
         wakeBtn.addEventListener('click', toggleWake);
         ops.appendChild(wakeBtn);
       }
@@ -1251,6 +1260,10 @@
       dlBtn.type = 'button';
       dlBtn.textContent = '保存这张';
       dlBtn.addEventListener('click', function () {
+        if (isAndroidApp && window.AndroidApp.saveAssetCard) {
+          window.AndroidApp.saveAssetCard(c.img, c.name + '.jpg');
+          return;
+        }
         var a = document.createElement('a');
         a.href = c.img;
         a.download = c.name + '.jpg';
@@ -1312,7 +1325,9 @@
     multiShareBtn.hidden = true;
     copyImgBtn.disabled = true;
     saveImgBtn.disabled = true;
-    copyImgBtn.textContent = cardList.length > 1 ? '复制长图' : '复制图片';
+    copyImgBtn.textContent = isAndroidApp
+      ? (cardList.length > 1 ? '转发长图' : '转发图片')
+      : (cardList.length > 1 ? '复制长图' : '复制图片');
     saveImgBtn.textContent = cardList.length > 1 ? '保存长图' : '保存图片';
 
     renderSingleCards(cardList);
@@ -1320,17 +1335,22 @@
     shareSheet.hidden = false;
     document.body.style.overflow = 'hidden';
 
-    // 1. Check multi-file native sharing (sends separate crisp images in one tap on iOS/Android!)
-    prepareIndividualFiles(cardList).then(function (files) {
-      if (!files || files.length === 0) return;
-      try {
-        if (navigator.canShare && navigator.canShare({ files: files })) {
-          shareMultiFiles = files;
-          multiShareBtn.textContent = files.length > 1 ? ('一次发 ' + files.length + ' 张独立图') : '系统分享';
-          multiShareBtn.hidden = false;
-        }
-      } catch (e) {}
-    });
+    // 1. Multi-file native sharing (Android APK bridge OR mobile browser Web Share API)
+    if (isAndroidApp && window.AndroidApp.shareCards) {
+      multiShareBtn.textContent = cardList.length > 1 ? ('一次发 ' + cardList.length + ' 张独立图') : '转发给朋友';
+      multiShareBtn.hidden = false;
+    } else {
+      prepareIndividualFiles(cardList).then(function (files) {
+        if (!files || files.length === 0) return;
+        try {
+          if (navigator.canShare && navigator.canShare({ files: files })) {
+            shareMultiFiles = files;
+            multiShareBtn.textContent = files.length > 1 ? ('一次发 ' + files.length + ' 张独立图') : '系统分享';
+            multiShareBtn.hidden = false;
+          }
+        } catch (e) {}
+      });
+    }
 
     // 2. Build full-width 750px vertical long image
     composeVerticalLong(cardList).then(function (blobs) {
@@ -1375,12 +1395,37 @@
     updateShareModeUI();
   });
 
+  function blobToBase64(blob) {
+    return new Promise(function (resolve, reject) {
+      var r = new FileReader();
+      r.onloadend = function () {
+        var s = String(r.result || '');
+        var idx = s.indexOf(',');
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+
   multiShareBtn.addEventListener('click', function () {
+    if (isAndroidApp && window.AndroidApp.shareCards) {
+      var payload = shareCards.map(function (c) { return { img: c.img, name: c.name }; });
+      window.AndroidApp.shareCards(JSON.stringify(payload));
+      return;
+    }
     if (!shareMultiFiles || shareMultiFiles.length === 0) return;
     navigator.share({ files: shareMultiFiles, title: '三国杀武将牌' }).catch(function () {});
   });
 
   copyImgBtn.addEventListener('click', function () {
+    if (isAndroidApp && window.AndroidApp.shareDataUrl) {
+      if (!shareJpegBlob) return;
+      blobToBase64(shareJpegBlob).then(function (b64) {
+        window.AndroidApp.shareDataUrl(b64, shareFileName);
+      });
+      return;
+    }
     if (!sharePngBlob) return;
     if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
       navigator.clipboard.write([new ClipboardItem({ 'image/png': sharePngBlob })]).then(function () {
@@ -1395,6 +1440,13 @@
 
   saveImgBtn.addEventListener('click', function () {
     if (!shareJpegBlob) return;
+    if (isAndroidApp && window.AndroidApp.saveDataUrl) {
+      blobToBase64(shareJpegBlob).then(function (b64) {
+        window.AndroidApp.saveDataUrl(b64, shareFileName);
+        showShareStatus('已保存到手机相册');
+      });
+      return;
+    }
     var a = document.createElement('a');
     a.href = sharePreviewUrl;
     a.download = shareFileName;
@@ -1481,6 +1533,15 @@
       else if (!shareSheet.hidden) closeShareSheet();
     }
   });
+
+  // Android hardware/gesture back button handler
+  window.__sgsHandleBack = function () {
+    if (!viewer.hidden) { closeViewer(); return true; }
+    if (!shareSheet.hidden) { closeShareSheet(); return true; }
+    if (!allView.hidden) { tabDraw.click(); return true; }
+    if (picked && hand.length > 1) { picked = null; renderStage(); return true; }
+    return false;
+  };
 
   tabAll.textContent = '图鉴 (' + CARDS.length + ')';
   renderStage();
