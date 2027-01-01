@@ -4,6 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#FFFFFF">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="三国杀抽将">
+<link rel="manifest" href="./manifest.json">
+<link rel="apple-touch-icon" href="./icon-192.png">
 <title>三国杀抽将</title>
 <style>
   :root {
@@ -114,12 +119,32 @@
     justify-content: space-between;
     gap: 12px;
   }
+  .brand-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
   .brand {
     margin: 0;
     font-size: 17px;
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--ink);
+  }
+  .cache-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+    background: var(--surface-2);
+    padding: 2px 7px;
+    border-radius: 99px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .cache-pill.ready {
+    color: var(--ok);
+    background: var(--ok-soft);
   }
   .tabs {
     display: inline-flex;
@@ -368,19 +393,18 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 14px;
+    gap: 12px;
     animation: fadeUp 180ms var(--ease) both;
   }
   .focus-frame {
-    width: min(100%, 380px);
+    width: min(100%, 420px);
     aspect-ratio: 750 / 1052;
-    max-height: 62dvh;
+    max-height: 70dvh;
     border-radius: var(--radius-lg);
     overflow: hidden;
     background: var(--surface);
     border: 1px solid var(--border);
     box-shadow: var(--shadow-lg);
-    cursor: zoom-in;
     position: relative;
   }
   .focus-frame img {
@@ -388,7 +412,7 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
-    background: #0F172A;
+    background: var(--surface);
   }
   .focus-name {
     font-size: 19px;
@@ -518,7 +542,6 @@
     height: auto;
     border-radius: 10px;
   }
-  .viewer-body img.zoomed { max-width: none; max-height: none; }
   .viewer-bar { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
   .viewer-bar button {
     background: rgba(255, 255, 255, 0.14);
@@ -684,7 +707,7 @@
     .card-name { font-size: 14px; text-align: center; }
     .card-ops { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
     .card-ops button { padding: 7px 0; font-size: 12px; min-height: 34px; }
-    .focus-frame { max-height: 60dvh; width: min(100%, 330px); }
+    .focus-frame { max-height: 74dvh; width: 100%; max-width: 390px; }
     .focus-ops { display: grid; grid-template-columns: 1fr 1fr; }
     .focus-ops button.full-span { grid-column: 1 / -1; }
     .g-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
@@ -701,7 +724,10 @@
 
 <header class="topbar">
   <div class="topbar-inner">
-    <h1 class="brand">三国杀抽将</h1>
+    <div class="brand-wrap">
+      <h1 class="brand">三国杀抽将</h1>
+      <span class="cache-pill" id="cachePill" hidden></span>
+    </div>
     <div class="tabs" role="tablist">
       <button type="button" id="tabDraw" class="active">抽将</button>
       <button type="button" id="tabAll">图鉴 (167)</button>
@@ -744,7 +770,6 @@
     <img id="viewerImg" alt="">
   </div>
   <div class="viewer-bar">
-    <button type="button" id="zoomBtn">放大原图</button>
     <button type="button" id="viewerSendBtn">发给朋友</button>
     <button type="button" class="primary" id="viewerPickBtn" hidden>选这张</button>
     <button type="button" id="viewerCloseBtn">关闭</button>
@@ -815,13 +840,12 @@
   var viewerTitle = document.getElementById('viewerTitle');
   var viewerBody = document.getElementById('viewerBody');
   var viewerImg = document.getElementById('viewerImg');
-  var zoomBtn = document.getElementById('zoomBtn');
   var viewerSendBtn = document.getElementById('viewerSendBtn');
   var viewerPickBtn = document.getElementById('viewerPickBtn');
   var viewerCloseTop = document.getElementById('viewerCloseTop');
   var viewerCloseBtn = document.getElementById('viewerCloseBtn');
+  var cachePill = document.getElementById('cachePill');
   var viewerCard = null;
-  var isZoomed = false;
 
   var shareSheet = document.getElementById('shareSheet');
   var shareTitle = document.getElementById('shareTitle');
@@ -941,7 +965,6 @@
       var frame = document.createElement('div');
       frame.className = 'focus-frame';
       attachImg(frame, picked, false);
-      frame.addEventListener('click', function () { openViewer(picked, false); });
       box.appendChild(frame);
 
       var nameEl = document.createElement('div');
@@ -1386,20 +1409,13 @@
     if (e.target === shareSheet) closeShareSheet();
   });
 
-  // Viewer
-  function setZoom(z) {
-    isZoomed = z;
-    viewerImg.classList.toggle('zoomed', z);
-    zoomBtn.textContent = z ? '适应屏幕' : '放大原图';
-  }
-
+  // Viewer (clean fullscreen preview; native pinch-to-zoom without awkward click-zoom)
   function openViewer(card, canPick) {
     viewerCard = card;
     viewerTitle.textContent = card.name;
     viewerImg.src = card.img;
     viewerImg.alt = card.name;
     viewerPickBtn.hidden = !canPick;
-    setZoom(false);
     viewer.hidden = false;
     document.body.style.overflow = 'hidden';
   }
@@ -1441,8 +1457,6 @@
   drawBtn.addEventListener('click', drawAll);
   searchInput.addEventListener('input', renderGallery);
 
-  zoomBtn.addEventListener('click', function () { setZoom(!isZoomed); });
-  viewerImg.addEventListener('click', function () { setZoom(!isZoomed); });
   viewerSendBtn.addEventListener('click', function () {
     var c = viewerCard;
     if (!c) return;
@@ -1470,6 +1484,39 @@
 
   tabAll.textContent = '图鉴 (' + CARDS.length + ')';
   renderStage();
+
+  // Register Service Worker for offline instant card loading (PWA)
+  if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    navigator.serviceWorker.addEventListener('message', function (event) {
+      var data = event.data;
+      if (!data || data.type !== 'CACHE_PROGRESS') return;
+      cachePill.hidden = false;
+      if (data.done >= data.total) {
+        cachePill.textContent = '可离线';
+        cachePill.classList.add('ready');
+      } else {
+        var pct = Math.round((data.done / data.total) * 100);
+        cachePill.textContent = '缓存中 ' + pct + '%';
+        cachePill.classList.remove('ready');
+      }
+    });
+
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').then(function (reg) {
+        function triggerPrecache() {
+          var sw = reg.active || navigator.serviceWorker.controller;
+          if (sw) sw.postMessage({ type: 'PRECACHE_CARDS' });
+        }
+        if (reg.active) {
+          triggerPrecache();
+        } else {
+          navigator.serviceWorker.ready.then(function (readyReg) {
+            if (readyReg.active) readyReg.active.postMessage({ type: 'PRECACHE_CARDS' });
+          });
+        }
+      }).catch(function () {});
+    });
+  }
 })();
 </script>
 </body>
