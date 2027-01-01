@@ -137,14 +137,17 @@
     font-weight: 600;
     color: var(--ink-2);
     background: var(--surface-2);
-    padding: 2px 7px;
+    border: none;
+    padding: 3px 8px;
     border-radius: 99px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    cursor: pointer;
   }
   .cache-pill.ready {
     color: var(--ok);
     background: var(--ok-soft);
+    cursor: default;
   }
   .tabs {
     display: inline-flex;
@@ -726,7 +729,7 @@
   <div class="topbar-inner">
     <div class="brand-wrap">
       <h1 class="brand">三国杀抽将</h1>
-      <span class="cache-pill" id="cachePill" hidden></span>
+      <button type="button" class="cache-pill" id="cachePill" hidden></button>
     </div>
     <div class="tabs" role="tablist">
       <button type="button" id="tabDraw" class="active">抽将</button>
@@ -1546,33 +1549,59 @@
   tabAll.textContent = '图鉴 (' + CARDS.length + ')';
   renderStage();
 
-  // Register Service Worker for offline instant card loading (PWA)
-  if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+  // Register Service Worker: cache cards on demand so drawing is never slowed down;
+  // optional manual tap on cachePill downloads all 167 cards for offline use.
+  if (!isAndroidApp && 'serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
+    var swReg = null;
+    var swRunning = false;
+    var swDone = 0;
+
+    function updateCachePill() {
+      cachePill.hidden = false;
+      if (swDone >= CARDS.length) {
+        cachePill.textContent = '可离线';
+        cachePill.classList.add('ready');
+      } else if (swRunning) {
+        var pct = Math.round((swDone / CARDS.length) * 100);
+        cachePill.textContent = '离线下载 ' + pct + '% (点暂停)';
+        cachePill.classList.remove('ready');
+      } else {
+        cachePill.textContent = swDone > 0 ? ('离线缓存 ' + swDone + '/' + CARDS.length) : '离线缓存';
+        cachePill.classList.remove('ready');
+      }
+    }
+
     navigator.serviceWorker.addEventListener('message', function (event) {
       var data = event.data;
       if (!data || data.type !== 'CACHE_PROGRESS') return;
-      cachePill.hidden = false;
-      if (data.done >= data.total) {
-        cachePill.textContent = '可离线';
-        cachePill.classList.add('ready');
+      swDone = data.done || 0;
+      swRunning = !!data.running;
+      updateCachePill();
+    });
+
+    cachePill.addEventListener('click', function () {
+      if (swDone >= CARDS.length) return;
+      var sw = (swReg && swReg.active) || navigator.serviceWorker.controller;
+      if (!sw) return;
+      if (swRunning) {
+        sw.postMessage({ type: 'STOP_PRECACHE' });
       } else {
-        var pct = Math.round((data.done / data.total) * 100);
-        cachePill.textContent = '缓存中 ' + pct + '%';
-        cachePill.classList.remove('ready');
+        swRunning = true;
+        updateCachePill();
+        sw.postMessage({ type: 'PRECACHE_CARDS' });
       }
     });
 
     window.addEventListener('load', function () {
       navigator.serviceWorker.register('./sw.js').then(function (reg) {
-        function triggerPrecache() {
-          var sw = reg.active || navigator.serviceWorker.controller;
-          if (sw) sw.postMessage({ type: 'PRECACHE_CARDS' });
-        }
-        if (reg.active) {
-          triggerPrecache();
+        swReg = reg;
+        var sw = reg.active || navigator.serviceWorker.controller;
+        if (sw) {
+          sw.postMessage({ type: 'CHECK_CACHE' });
         } else {
           navigator.serviceWorker.ready.then(function (readyReg) {
-            if (readyReg.active) readyReg.active.postMessage({ type: 'PRECACHE_CARDS' });
+            swReg = readyReg;
+            if (readyReg.active) readyReg.active.postMessage({ type: 'CHECK_CACHE' });
           });
         }
       }).catch(function () {});

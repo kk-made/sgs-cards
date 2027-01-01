@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'sgs-shell-v3';
+const SHELL_CACHE = 'sgs-shell-v4';
 const CARDS_CACHE = 'sgs-cards-v1';
 const TOTAL_CARDS = 167;
 
@@ -35,7 +35,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Card images: Cache-First (0ms instant load once cached!)
+  // Card images: Cache-First on demand (never competes with background bulk downloads)
   if (/\/cards\/\d+\.jpg$/i.test(url.pathname)) {
     event.respondWith(
       caches.open(CARDS_CACHE).then((cache) =>
@@ -51,7 +51,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // App shell (HTML/manifest/icons): Network-First with offline fallback
+  // App shell: Network-First with offline fallback
   event.respondWith(
     fetch(req)
       .then((res) => {
@@ -66,15 +66,33 @@ self.addEventListener('fetch', (event) => {
 });
 
 let precaching = false;
+let cancelPrecache = false;
 
 async function notifyClients(msg) {
   const clients = await self.clients.matchAll({ includeUncontrolled: true });
   for (const c of clients) c.postMessage(msg);
 }
 
+async function fetchWithTimeout(url, ms) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function reportCount() {
+  const cache = await caches.open(CARDS_CACHE);
+  const keys = await cache.keys();
+  await notifyClients({ type: 'CACHE_PROGRESS', done: keys.length, total: TOTAL_CARDS, running: precaching });
+}
+
 async function precacheAllCards() {
   if (precaching) return;
   precaching = true;
+  cancelPrecache = false;
   try {
     const cache = await caches.open(CARDS_CACHE);
     const allUrls = [];
@@ -87,15 +105,17 @@ async function precacheAllCards() {
     const missing = allUrls.filter((u) => !cachedSet.has(new URL(u, self.location.href).pathname));
 
     let done = TOTAL_CARDS - missing.length;
-    await notifyClients({ type: 'CACHE_PROGRESS', done, total: TOTAL_CARDS });
+    await notifyClients({ type: 'CACHE_PROGRESS', done, total: TOTAL_CARDS, running: true });
 
-    const BATCH = 6;
+    // Low concurrency (2) + 8s timeout per image so it never stalls or starves active draws
+    const BATCH = 2;
     for (let i = 0; i < missing.length; i += BATCH) {
+      if (cancelPrecache) break;
       const slice = missing.slice(i, i + BATCH);
       await Promise.all(
         slice.map(async (u) => {
           try {
-            const res = await fetch(u);
+            const res = await fetchWithTimeout(u, 8000);
             if (res && res.ok) {
               await cache.put(u, res);
               done++;
@@ -103,15 +123,21 @@ async function precacheAllCards() {
           } catch (e) {}
         })
       );
-      await notifyClients({ type: 'CACHE_PROGRESS', done, total: TOTAL_CARDS });
+      await notifyClients({ type: 'CACHE_PROGRESS', done, total: TOTAL_CARDS, running: !cancelPrecache });
     }
   } finally {
     precaching = false;
+    await reportCount();
   }
 }
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'PRECACHE_CARDS') {
+  const type = event.data && event.data.type;
+  if (type === 'CHECK_CACHE') {
+    event.waitUntil(reportCount());
+  } else if (type === 'PRECACHE_CARDS') {
     event.waitUntil(precacheAllCards());
+  } else if (type === 'STOP_PRECACHE') {
+    cancelPrecache = true;
   }
 });
