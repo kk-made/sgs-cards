@@ -119,35 +119,12 @@
     justify-content: space-between;
     gap: 12px;
   }
-  .brand-wrap {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
   .brand {
     margin: 0;
     font-size: 17px;
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--ink);
-  }
-  .cache-pill {
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--ink-2);
-    background: var(--surface-2);
-    border: none;
-    padding: 3px 8px;
-    border-radius: 99px;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .cache-pill.ready {
-    color: var(--ok);
-    background: var(--ok-soft);
-    cursor: default;
   }
   .tabs {
     display: inline-flex;
@@ -359,10 +336,21 @@
     justify-content: center;
     padding: 14px;
     text-align: center;
+    font-size: 13px;
+    color: var(--ink-2);
+    background: var(--surface-2);
+    gap: 8px;
+    cursor: pointer;
+  }
+  .img-err strong { color: var(--ink); font-size: 14px; }
+  .img-err .retry-tag {
+    padding: 5px 12px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    color: var(--accent);
     font-size: 12px;
-    color: #B91C1C;
-    background: #FEF2F2;
-    gap: 5px;
+    font-weight: 600;
   }
 
   .card-foot {
@@ -727,10 +715,7 @@
 
 <header class="topbar">
   <div class="topbar-inner">
-    <div class="brand-wrap">
-      <h1 class="brand">三国杀抽将</h1>
-      <button type="button" class="cache-pill" id="cachePill" hidden></button>
-    </div>
+    <h1 class="brand">三国杀抽将</h1>
     <div class="tabs" role="tablist">
       <button type="button" id="tabDraw" class="active">抽将</button>
       <button type="button" id="tabAll">图鉴 (167)</button>
@@ -847,7 +832,6 @@
   var viewerPickBtn = document.getElementById('viewerPickBtn');
   var viewerCloseTop = document.getElementById('viewerCloseTop');
   var viewerCloseBtn = document.getElementById('viewerCloseBtn');
-  var cachePill = document.getElementById('cachePill');
   var viewerCard = null;
 
   var shareSheet = document.getElementById('shareSheet');
@@ -925,19 +909,44 @@
 
   function attachImg(container, card, lazy) {
     var img = document.createElement('img');
-    img.src = card.img;
+    var retries = 0;
     img.alt = card.name;
     if (lazy) {
       img.loading = 'lazy';
       img.decoding = 'async';
     }
+
+    function clearErr() {
+      var old = container.querySelector('.img-err');
+      if (old) old.remove();
+    }
+
+    img.addEventListener('load', clearErr);
+
     img.addEventListener('error', function () {
+      // Automatically retry up to 2 times on transient network drops
+      if (retries < 2 && window.location.protocol !== 'file:') {
+        retries++;
+        var delay = retries * 900;
+        setTimeout(function () {
+          img.src = card.img + '?r=' + retries + '_' + Date.now();
+        }, delay);
+        return;
+      }
       if (container.querySelector('.img-err')) return;
       var err = document.createElement('div');
       err.className = 'img-err';
-      err.innerHTML = '<strong>图片未加载</strong><span>' + card.name + '</span><span>请确保 cards 文件夹与 index.html 在同目录</span>';
+      err.innerHTML = '<strong>' + card.name + '</strong><span>图片加载超时</span><span class="retry-tag">点此重试</span>';
+      err.addEventListener('click', function (e) {
+        e.stopPropagation();
+        clearErr();
+        retries = 0;
+        img.src = card.img + '?t=' + Date.now();
+      });
       container.appendChild(err);
     });
+
+    img.src = card.img;
     container.appendChild(img);
   }
 
@@ -1549,63 +1558,16 @@
   tabAll.textContent = '图鉴 (' + CARDS.length + ')';
   renderStage();
 
-  // Register Service Worker: cache cards on demand so drawing is never slowed down;
-  // optional manual tap on cachePill downloads all 167 cards for offline use.
-  if (!isAndroidApp && 'serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
-    var swReg = null;
-    var swRunning = false;
-    var swDone = 0;
-
-    function updateCachePill() {
-      cachePill.hidden = false;
-      if (swDone >= CARDS.length) {
-        cachePill.textContent = '可离线';
-        cachePill.classList.add('ready');
-      } else if (swRunning) {
-        var pct = Math.round((swDone / CARDS.length) * 100);
-        cachePill.textContent = '离线下载 ' + pct + '% (点暂停)';
-        cachePill.classList.remove('ready');
-      } else {
-        cachePill.textContent = swDone > 0 ? ('离线缓存 ' + swDone + '/' + CARDS.length) : '离线缓存';
-        cachePill.classList.remove('ready');
-      }
-    }
-
-    navigator.serviceWorker.addEventListener('message', function (event) {
-      var data = event.data;
-      if (!data || data.type !== 'CACHE_PROGRESS') return;
-      swDone = data.done || 0;
-      swRunning = !!data.running;
-      updateCachePill();
-    });
-
-    cachePill.addEventListener('click', function () {
-      if (swDone >= CARDS.length) return;
-      var sw = (swReg && swReg.active) || navigator.serviceWorker.controller;
-      if (!sw) return;
-      if (swRunning) {
-        sw.postMessage({ type: 'STOP_PRECACHE' });
-      } else {
-        swRunning = true;
-        updateCachePill();
-        sw.postMessage({ type: 'PRECACHE_CARDS' });
-      }
-    });
-
-    window.addEventListener('load', function () {
-      navigator.serviceWorker.register('./sw.js').then(function (reg) {
-        swReg = reg;
-        var sw = reg.active || navigator.serviceWorker.controller;
-        if (sw) {
-          sw.postMessage({ type: 'CHECK_CACHE' });
-        } else {
-          navigator.serviceWorker.ready.then(function (readyReg) {
-            swReg = readyReg;
-            if (readyReg.active) readyReg.active.postMessage({ type: 'CHECK_CACHE' });
-          });
-        }
+  // Clean up any previously registered Service Worker so requests never get stuck or throttled
+  if (!isAndroidApp && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then(function (regs) {
+      regs.forEach(function (r) { r.unregister(); });
+    }).catch(function () {});
+    if (window.caches && caches.keys) {
+      caches.keys().then(function (keys) {
+        keys.forEach(function (k) { caches.delete(k); });
       }).catch(function () {});
-    });
+    }
   }
 })();
 </script>
